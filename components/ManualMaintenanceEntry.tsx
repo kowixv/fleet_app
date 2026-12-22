@@ -264,6 +264,7 @@ export default function ManualMaintenanceEntry({
               )}
               {summary && <SaveSummaryCard summary={summary} />}
 
+              <a className="btn-ghost" href="/maintenance/invoices">PDF faturadan bakım ekle</a>
               <form action={submit} className="space-y-4">
                 <div className="grid gap-3 md:grid-cols-2">
                   <div>

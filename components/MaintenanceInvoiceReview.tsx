@@ -11,6 +11,8 @@ import {
 import { formatMaintenanceCategory } from "@/lib/maintenance-terminology";
 import {
   buildFinalImportRecords,
+  invoiceRecommendation,
+  serviceKey,
   defaultCostAllocationForService,
   deleteServiceRow,
   mergeServiceRows,
@@ -56,14 +58,16 @@ export default function MaintenanceInvoiceReview({
   allocationToleranceDefault?: number;
 }) {
   const review = invoice.parsed_data?.review;
-  const [vehicleId, setVehicleId] = useState(review?.suggested_vehicle_id ?? vehicles[0]?.id ?? "");
+  const [vehicleId, setVehicleId] = useState(review?.suggested_vehicle_id ?? "");
   const [vendor, setVendor] = useState(review?.vendor ?? "");
   const [invoiceDate, setInvoiceDate] = useState(review?.invoice_date ?? "");
   const [invoiceMileage, setInvoiceMileage] = useState(review?.mileage == null ? "" : String(review.mileage));
   const [rows, setRows] = useState<ReviewServiceRow[]>(() => normalizeReviewServiceRows(review?.services ?? []));
   const [createExpense, setCreateExpense] = useState(false);
   const [allocationTolerance, setAllocationTolerance] = useState(String(allocationToleranceDefault));
-  const [preview, setPreview] = useState(false);
+  const [previewData, setPreviewData] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const [editedTotal, setEditedTotal] = useState<string | null>(null);
   const [message, setMessage] = useState<{ type: "ok" | "error"; text: string } | null>(null);
   const [pending, startTransition] = useTransition();
 
@@ -84,12 +88,22 @@ export default function MaintenanceInvoiceReview({
     invoiceDate: invoiceDate || null,
   }), [rows, vehicleId, vehicle?.current_mileage, invoiceMileage, vendor, invoiceDate]);
 
-  const invoiceTotal = review?.total ?? rows.reduce((sum, row) => sum + Number(row.total_cost ?? row.cost ?? 0), 0);
+  const invoiceTotal = editedTotal !== null ? Number(editedTotal) : review?.total ?? rows.reduce((sum, row) => sum + Number(row.total_cost ?? row.cost ?? 0), 0);
   const reconciliation = reconcileInvoiceAllocations(
     invoiceTotal,
     rows,
     allocationTolerance === "" ? 0 : Number(allocationTolerance),
   );
+
+  const snapshot = JSON.stringify([vehicleId, vendor, invoiceDate, invoiceMileage, rows, invoiceTotal, allocationTolerance, createExpense]);
+  const preview = snapshot === previewData;
+  function setPreview(show: boolean) {
+    setConfirmed(false);
+    setPreviewData(show ? snapshot : "");
+  }
+  function ruleFor(name: string) {
+    return existingRules.find(item => item.vehicle_id === vehicleId && item.service_key === serviceKey(name));
+  }
 
   if (!review) return <div className="card text-red-600">İnceleme verisi bulunamadı.</div>;
 
@@ -146,10 +160,25 @@ export default function MaintenanceInvoiceReview({
   }
 
   function submit() {
-    if (!vehicleId) {
+    if (!vehicle) {
       setMessage({ type: "error", text: "Arac secin." });
       return;
     }
+    if (!finalRecords.length || editedTotal === "" || !Number.isFinite(invoiceTotal) || invoiceTotal < 0) {
+      setMessage({ type: "error", text: "Fatura tutarını ve kaydedilecek işlemleri kontrol edin." });
+      return;
+    }
+    for (const row of rows) {
+      if (row.mode !== "plan" || row.existing_rule_decision === "history_only" || row.existing_rule_decision === "skip") continue;
+      const mileage = row.mileage ?? (invoiceMileage ? Number(invoiceMileage) : null);
+      const date = row.performed_date || invoiceDate;
+      if (row.next_due_mileage != null ? mileage == null || row.next_due_mileage <= mileage
+        : !row.next_due_date || !date || row.next_due_date <= date) {
+        setMessage({ type: "error", text: row.service_type + " için işlemden sonraki mil veya tarihi girin ya da Geçmiş seçin." });
+        return;
+      }
+    }
+    setMessage(null);
     if (!reconciliation.ok) {
       setMessage({ type: "error", text: reconciliation.message ?? "Invoice allocation total does not match." });
       return;
@@ -159,6 +188,7 @@ export default function MaintenanceInvoiceReview({
       return;
     }
     startTransition(async () => {
+      if (!confirmed) return;
       const result = await finalizeMaintenanceInvoiceReview(invoice.id, {
         vehicle_id: vehicleId,
         invoice_hash: invoice.file_hash,
@@ -191,7 +221,7 @@ export default function MaintenanceInvoiceReview({
   }
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5" onChangeCapture={e => { if ((e.target as HTMLElement).id !== "confirm-invoice") setPreview(false); }}>
       {message && <p className={`rounded-lg border px-3 py-2 text-sm ${message.type === "ok" ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-red-200 bg-red-50 text-red-700"}`}>{message.text}</p>}
 
       <div className="card grid gap-3 md:grid-cols-5">
@@ -201,7 +231,10 @@ export default function MaintenanceInvoiceReview({
         </div>
         <div>
           <label className="label">Araç</label>
-          <select className="input" value={vehicleId} onChange={(event) => setVehicleId(event.target.value)}>
+          <select className="input" value={vehicleId} onChange={(event) => {
+            setVehicleId(event.target.value);
+            setRows(current => current.map(row => ({ ...row, existing_rule_decision: null, next_due_mileage: null, next_due_date: null })));
+          }}>
             <option value="">Seçin</option>
             {vehicles.map((item) => <option key={item.id} value={item.id}>{item.unit_number}</option>)}
           </select>
@@ -224,7 +257,8 @@ export default function MaintenanceInvoiceReview({
       <div className="card">
         <div className="flex flex-wrap gap-3 text-sm">
           <span>Invoice: <b>{review.invoice_number ?? "-"}</b></span>
-          <span>Toplam: <b>${Number(invoiceTotal).toFixed(2)}</b></span>
+          <label>Fatura toplamı ($) <input className="input w-32" type="number" min="0" step="0.01"
+            value={editedTotal ?? invoiceTotal} onChange={event => setEditedTotal(event.target.value)} /></label>
           <span>Dağıtılan: <b>${reconciliation.allocatedTotal.toFixed(2)}</b></span>
           <span>Parser güveni: <b>{Math.round(review.parser.confidence * 100)}%</b></span>
           <span>Kaynak: <b>{review.parser.source}</b></span>
@@ -240,6 +274,24 @@ export default function MaintenanceInvoiceReview({
           </ul>
         )}
       </div>
+
+      <section className="card space-y-3">
+        <h2 className="font-semibold">Hangi işlemler tekrarlanmalı?</h2>
+        <p className="text-sm text-slate-600">Önerileri aşağıdaki kayıt şekliyle karşılaştırın. Plan için sonraki mil veya tarihi girin. Geçmiş seçimi hatırlatıcı oluşturmaz.</p>
+        {rows.map(row => {
+          const advice = invoiceRecommendation(row.service_type, ruleFor(row.service_type)?.summary);
+          return <div key={row.id} className="flex flex-wrap items-center justify-between gap-2 border-t pt-2 text-sm">
+            <div><strong>{row.service_type}</strong>
+              <p className={advice.repeat == null ? "text-amber-700" : advice.repeat ? "text-emerald-700" : "text-slate-600"}>
+                {advice.repeat ? "Tekrar önerilir • " : ""}{advice.reason}
+              </p>
+            </div>
+            <span>{row.mode === "skip" || row.existing_rule_decision === "skip" ? "Atlanacak"
+              : row.mode === "history" || row.existing_rule_decision === "history_only" ? "Geçmiş"
+              : row.next_due_date || (row.next_due_mileage != null ? row.next_due_mileage.toLocaleString("en-US") + " mi" : "Plan • Aralık gerekli")}</span>
+          </div>;
+        })}
+      </section>
 
       <div className="card grid gap-3 md:grid-cols-4">
         <label className="flex items-center gap-2 text-sm">
@@ -284,15 +336,15 @@ export default function MaintenanceInvoiceReview({
           </thead>
           <tbody className="divide-y divide-slate-100">
             {rows.map((row) => {
-              const rule = existingRules.find((item) => item.vehicle_id === vehicleId && item.service_key === row.service_type.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim());
+              const rule = ruleFor(row.service_type);
               return (
                 <tr key={row.id}>
-                  <td className="td"><input className="input min-w-44" value={row.service_type} onChange={(event) => updateRow(row.id, { service_type: event.target.value })} /></td>
+                  <td className="td"><input className="input min-w-44" value={row.service_type} onChange={(event) => updateRow(row.id, { service_type: event.target.value, mode: "history", existing_rule_decision: null, next_due_date: null, next_due_mileage: null })} /></td>
                   <td className="td"><textarea className="input min-w-52" value={row.parts_used.join("\n")} onChange={(event) => updateRow(row.id, { parts_used: event.target.value.split("\n").map((part) => part.trim()).filter(Boolean) })} /></td>
                   <td className="td">
-                    <select className="input" value={row.mode} onChange={(event) => updateRow(row.id, { mode: event.target.value as ReviewServiceRow["mode"], next_due_mileage: null, next_due_date: null })}>
+                    <select className="input" value={row.mode} onChange={(event) => updateRow(row.id, { mode: event.target.value as ReviewServiceRow["mode"], existing_rule_decision: null, next_due_mileage: null, next_due_date: null })}>
                       <option value="plan">Plan</option>
-                      <option value="history">Gecmis</option>
+                      <option value="history">Geçmiş</option>
                       <option value="skip">Atla</option>
                     </select>
                   </td>
@@ -362,7 +414,7 @@ export default function MaintenanceInvoiceReview({
                     </div>
                   </td>
                   <td className="td">
-                    {rule ? (
+                    {rule && row.mode === "plan" ? (
                       <div className="space-y-1 text-xs">
                         <p>{rule.summary}</p>
                         <select className="input" value={row.existing_rule_decision ?? "update_existing"} onChange={(event) => updateRow(row.id, { existing_rule_decision: event.target.value as ReviewServiceRow["existing_rule_decision"] })}>
@@ -375,7 +427,7 @@ export default function MaintenanceInvoiceReview({
                   </td>
                   <td className="td text-right">
                     <button type="button" className="mr-3 text-brand hover:underline" onClick={() => mergeIntoPrevious(row.id)}>Birleştir</button>
-                    <button type="button" className="text-red-600 hover:underline" onClick={() => setRows((current) => deleteServiceRow(current, row.id))}>Sil</button>
+                    <button type="button" className="text-red-600 hover:underline" onClick={() => { setPreview(false); setRows((current) => deleteServiceRow(current, row.id)); }}>Sil</button>
                   </td>
                 </tr>
               );
@@ -392,7 +444,7 @@ export default function MaintenanceInvoiceReview({
           ) : (
             <button type="button" className="btn-ghost" disabled={pending} onClick={cancel}>İptal</button>
           )}
-          <button type="button" className="btn-primary" disabled={pending || invoice.status !== "pending_review"} onClick={submit}>
+          <button type="button" className="btn-primary" disabled={pending || invoice.status !== "pending_review" || (preview && !confirmed)} onClick={submit}>
             {preview ? "Son onay ve kaydet" : "Son önizleme"}
           </button>
         </div>
@@ -410,6 +462,10 @@ export default function MaintenanceInvoiceReview({
               </li>
             ))}
           </ul>
+          <label className="mt-4 flex gap-2 text-sm">
+            <input id="confirm-invoice" type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />
+            Unit {vehicle?.unit_number}, fatura bilgileri, tutarlar ve bakım planlarını doğruladım.
+          </label>
         </div>
       )}
     </div>

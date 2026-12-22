@@ -50,6 +50,7 @@ export default function BulkMaintenanceInvoiceUpload() {
         cursor += 1;
         setItems((current) => current.map((item, i) => i === index ? { ...item, status: "parsing" } : item));
         const result = await uploadOne(queue[index]);
+        if (queue.length === 1 && result.status === "completed") window.location.href = "/maintenance/invoices/" + result.invoiceId;
         setItems((current) => current.map((item, i) => i === index ? result : item));
       }
     }

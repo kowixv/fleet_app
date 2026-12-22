@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   applyExistingRules,
+  invoiceRecommendation,
+  nextInvoiceDate,
   applyServiceDefaults,
   buildFinalImportRecords,
   canCreateExpenseForInvoice,
@@ -193,5 +195,38 @@ describe("maintenance invoice review flow", () => {
     expect(source).toContain("renderPdfForOcr");
     expect(source).toContain("runVision");
     expect(source).toContain("source = \"vision\"");
+  });
+});
+
+describe("invoice review recommendations", () => {
+  it("keeps unknown work out of recurring plans unless the unit has a rule", () => {
+    expect(invoiceRecommendation("Unlisted work").repeat).toBeNull();
+    expect(invoiceRecommendation("Unlisted work", "10,000 mi").repeat).toBe(true);
+  });
+
+  it("separates repairs from periodic work even with inspection notes", () => {
+    const services = ["Oil Change", "Annual Inspection", "Shock Absorber Replacement", "DPF Regeneration", "Unlisted work"]
+      .map(service_type => ({ ...parsed.services[0], service_type, notes: "inspection complete" }));
+    const draft = createReviewDraftData({
+      organizationId: "org", parser, defaults: [], vehicles: [], parsed: { ...parsed, services },
+    });
+    expect(draft.services.map(s => s.mode)).toEqual(["plan", "plan", "history", "history", "history"]);
+    expect(draft.services[2].service_type).toBe("Suspension Repair");
+  });
+
+  it("does not pick the first of multiple matches or substitute the line sum for a printed total", () => {
+    const vehicles = ["a","b"].map(id => ({ id, unit_number: "14106", current_mileage: null }));
+    const draft = createReviewDraftData({
+      organizationId: "org", parser, defaults: [], vehicles,
+      parsed: { ...parsed, unit_number: "Truck #14106", invoice_total: 370 },
+    });
+    expect(draft.suggested_vehicle_id).toBeNull();
+    expect(draft.total).toBe(370);
+  });
+
+  it("uses calendar days only with a valid baseline and configured interval", () => {
+    expect(nextInvoiceDate("2028-02-28", 2)).toBe("2028-03-01");
+    expect(nextInvoiceDate("2027-02-29", 1)).toBeNull();
+    expect(nextInvoiceDate("2026-01-01", null)).toBeNull();
   });
 });

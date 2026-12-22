@@ -1,3 +1,4 @@
+import { manualServiceOption, normalizeUnitNumber } from "./manual-maintenance";
 import { suggestMaintenanceCostCategory, type MaintenanceCostCategory } from "@/lib/maintenance-cost";
 
 export type MaintenanceImportMode = "plan" | "history" | "skip";
@@ -13,6 +14,7 @@ export interface ParsedInvoiceServiceForReview {
 }
 
 export interface ParsedMaintenanceInvoiceForReview {
+  invoice_total?: number | null;
   invoice_number: string | null;
   invoice_date: string | null;
   shop_name: string | null;
@@ -211,7 +213,11 @@ function canonicalService(service: ParsedInvoiceServiceForReview): { serviceType
   const parts: string[] = [];
   for (const part of service.parts_used) uniquePush(parts, part);
   uniquePush(parts, service.part_name);
-  if (/\b(full )?(chassis )?(inspection|inspect)\b/.test(haystack)) return { serviceType: "Full Inspection", parts: [] };
+  const name = service.service_type.trim();
+  if (manualServiceOption("periodic", name) || /^(annual dot inspection|dot annual inspection)$/.test(serviceKey(name))) {
+    return { serviceType: name, parts };
+  }
+  if (/^(full |chassis )?(inspection|inspect)$/.test(serviceKey(name))) return { serviceType: name, parts };
   if (/\b(electrical|wiring|wire harness|light circuit|battery cable|alternator|starter)\b/.test(haystack)) return { serviceType: "Electrical System Repair", parts };
   if (/\bhalo\b/.test(haystack)) return { serviceType: "Halo Installation", parts };
   if (/\b(suspension|tender spring|shock absorber|shock absorbers|strut|leaf spring|air spring)\b/.test(haystack)) {
@@ -227,8 +233,30 @@ function canonicalService(service: ParsedInvoiceServiceForReview): { serviceType
   return { serviceType: service.service_type.replace(/\s+/g, " ").trim(), parts };
 }
 
+export function invoiceRecommendation(name: string, activePlan?: string) {
+  const key = serviceKey(name);
+  if (activePlan) return { repeat: true, reason: "Aktif araç planı • " + activePlan };
+  const periodic = manualServiceOption("periodic", name);
+  const repair = manualServiceOption("repair", name);
+  if (periodic || repair?.recurring || /^(engine oil change|oil and filter change|oil change and filter|pm service|fuel filter|annual dot inspection)$/.test(key)) {
+    return { repeat: true, reason: "Periyodik servis • " + (periodic?.label ?? name) };
+  }
+  if (repair || /\b(repair|installation|regeneration|breakdown|towing|diagnostic|refill)\b/.test(key)) {
+    return { repeat: false, reason: "Arıza veya tek seferlik işlem • Geçmiş önerilir" };
+  }
+  return { repeat: null, reason: "Belirsiz • Bakım planını kontrol edin" };
+}
+
 function defaultAction(serviceType: string): "plan" | "history" {
-  return /\b(repair|installation|inspection|regeneration|coolant|refill)\b/i.test(serviceType) ? "history" : "plan";
+  return invoiceRecommendation(serviceType).repeat ? "plan" : "history";
+}
+
+export function nextInvoiceDate(date: string | null, days: number | null) {
+  if (!date || !days || days <= 0) return null;
+  const start = new Date(date + "T00:00:00Z");
+  if (!Number.isFinite(start.getTime()) || start.toISOString().slice(0, 10) !== date) return null;
+  start.setUTCDate(start.getUTCDate() + days);
+  return Number.isFinite(start.getTime()) ? start.toISOString().slice(0, 10) : null;
 }
 
 export function normalizeReviewServices(services: ParsedInvoiceServiceForReview[]): NormalizedMaintenanceService[] {
@@ -276,7 +304,9 @@ export function applyServiceDefaults(
         mode === "plan" && saved?.interval_type === "mileage" && service.mileage != null && saved.interval_miles != null
           ? service.mileage + saved.interval_miles
           : null,
-      next_due_date: null,
+      next_due_date: mode === "plan" && saved?.interval_type === "date"
+        ? nextInvoiceDate(service.performed_date, saved.interval_days)
+        : null,
       existing_rule_id: null,
       existing_rule_summary: null,
       existing_rule_decision: null,
@@ -333,13 +363,13 @@ export function createReviewDraftData({
   vehicles: VehicleOption[];
   defaults: ServiceDefault[];
 }): ReviewDraftData {
-  const detected = (parsed.unit_number ?? parsed.vehicle_id_text)?.trim().toLowerCase();
-  const suggested = detected
-    ? vehicles.find((vehicle) => vehicle.unit_number.trim().toLowerCase() === detected)
-    : null;
+  const detected = normalizeUnitNumber(parsed.unit_number || parsed.vehicle_id_text || "");
+  const matches = vehicles.filter(v => detected && normalizeUnitNumber(v.unit_number) === detected);
+  const suggested = matches.length === 1 ? matches[0] : null;
   const normalized = normalizeReviewServices(parsed.services);
   const services = applyServiceDefaults(normalized, defaults);
   const warnings = [...parser.warnings];
+  if (parsed.invoice_total == null) warnings.push("Fatura toplamı okunamadı. İşlem toplamını belgeyle karşılaştırın.");
   if (!suggested) warnings.push("Araç eşleşmesi onay bekliyor.");
   return {
     organization_id: organizationId,
@@ -348,7 +378,7 @@ export function createReviewDraftData({
     invoice_date: parsed.invoice_date,
     vendor: parsed.shop_name,
     mileage: parsed.mileage,
-    total: services.reduce((sum, service) => sum + Number(service.cost ?? 0), 0),
+    total: parsed.invoice_total ?? services.reduce((sum, service) => sum + Number(service.cost ?? 0), 0),
     services,
     parser,
     warnings,

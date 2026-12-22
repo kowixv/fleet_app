@@ -37,7 +37,7 @@ const securityHeaders = [
 
 const nextConfig = {
   outputFileTracingRoot: projectRoot,
-  serverExternalPackages: ["@react-pdf/renderer"],
+  serverExternalPackages: ["@react-pdf/renderer", "@napi-rs/canvas"],
   async headers() {
     return [{ source: "/:path*", headers: securityHeaders }];
   },

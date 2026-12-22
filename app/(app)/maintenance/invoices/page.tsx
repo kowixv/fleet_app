@@ -19,10 +19,10 @@ export default async function MaintenanceInvoicesPage() {
       <MaintenanceNav title="Bakım Merkezi" />
       <div>
         <h2 className="font-semibold">Invoice Inbox ve PDF Yükleme</h2>
-        <p className="mt-1 text-sm text-slate-500">PDF yükleyin, inceleme bekleyen taslakları tamamlayın veya tamamlanmış importları geri alın.</p>
+        <p className="mt-1 text-sm text-slate-500">PDF seçildiğinde bilgiler fal.ai ile okunur. Araç, maliyet ve tekrar önerilerini doğruladıktan sonra bakım kayıtları oluşturulur.</p>
       </div>
-      <BulkMaintenanceInvoiceUpload />
       <MaintenanceInvoiceInbox rows={(inboxResult.data ?? []) as unknown as MaintenanceInvoiceInboxRow[]} />
+      <BulkMaintenanceInvoiceUpload />
     </div>
   );
 }

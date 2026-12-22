@@ -10,6 +10,7 @@ const ITEMS = [
   { href: "/maintenance/work-orders", label: "Work Orders" },
   { href: "/maintenance/calendar", label: "Takvim" },
   { href: "/maintenance?add=1", label: "Bakım Ekle", queryActive: "add" },
+  { href: "/maintenance/invoices", label: "Faturalar" },
   { href: "/maintenance/history", label: "Geçmiş" },
   { href: "/maintenance/inspections", label: "Inspection" },
   { href: "/maintenance/costs", label: "Maliyetler" },
