@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { quickCreateMaintenanceVehicle, saveManualMaintenance } from "@/app/(app)/maintenance/actions";
 import { MAINTENANCE_TERMS } from "@/lib/maintenance-terminology";
 import {
@@ -264,7 +265,7 @@ export default function ManualMaintenanceEntry({
               )}
               {summary && <SaveSummaryCard summary={summary} />}
 
-              <a className="btn-ghost" href="/maintenance/invoices">PDF faturadan bakım ekle</a>
+              <Link className="btn-ghost" href="/maintenance/invoices">PDF faturadan bakım ekle</Link>
               <form action={submit} className="space-y-4">
                 <div className="grid gap-3 md:grid-cols-2">
                   <div>
